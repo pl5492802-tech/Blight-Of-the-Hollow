@@ -112,6 +112,7 @@ int plat_poll(Pad *pad)
 	if (b & INPUT_GAMEPAD_Y) out |= B_Y;
 	if (b & INPUT_GAMEPAD_START) out |= B_START;
 	if (b & INPUT_GAMEPAD_RIGHT_SHOULDER) out |= B_RB;
+	if (in.gamepad.left_trigger > 30) out |= B_LT;
 	if (b & INPUT_GAMEPAD_DPAD_LEFT) out |= B_LEFT;
 	if (b & INPUT_GAMEPAD_DPAD_RIGHT) out |= B_RIGHT;
 	if (b & INPUT_GAMEPAD_DPAD_UP) out |= B_UP;

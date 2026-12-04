@@ -4,7 +4,7 @@
 #define SCR_W 640
 #define SCR_H 360
 enum { B_A=1, B_B=2, B_X=4, B_Y=8, B_START=16, B_RB=32,
-       B_LEFT=64, B_RIGHT=128, B_UP=256, B_DOWN=512 };
+       B_LEFT=64, B_RIGHT=128, B_UP=256, B_DOWN=512, B_LT=1024 };
 typedef struct { int lx; unsigned btn; } Pad;   /* lx: analogico esquerdo -100..100 */
 void game_init(void);
 void game_update(const Pad *pad);               /* chamar a 60 Hz */

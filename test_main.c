@@ -1,6 +1,6 @@
 #include <stdio.h>
 #include <stdlib.h>
-#include "source/game.h"
+#include "game.h"
 static uint32_t fb[SCR_W*SCR_H];
 static void dump(const char*n){FILE*f=fopen(n,"wb");fprintf(f,"P6\n%d %d\n255\n",SCR_W,SCR_H);for(int i=0;i<SCR_W*SCR_H;i++){fputc(fb[i]>>16,f);fputc(fb[i]>>8,f);fputc(fb[i],f);}fclose(f);}
 int main(void){

@@ -1,0 +1,6 @@
+#ifndef BOSS_ARENA_BG_H_INCLUDED
+#define BOSS_ARENA_BG_H_INCLUDED
+#define BOSS_ARENA_BG_W 640
+#define BOSS_ARENA_BG_H 384
+extern const unsigned short BOSS_ARENA_BG[BOSS_ARENA_BG_W * BOSS_ARENA_BG_H];
+#endif

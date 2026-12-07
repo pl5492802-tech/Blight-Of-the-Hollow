@@ -3,13 +3,19 @@
 #include <math.h>
 #include <string.h>
 #include "game.h"
+#include "music.h"
 #include "sprites.h"
 #include "sprites2.h"
 #include "sprites3.h"
 #include "sprites4.h"
+#include "sprites5.h"
 #include "sprites_bat.h"
 #include "sprites_spider.h"
+#include "sprites_wolf.h"
+#include "sprites_golem.h"
+#include "boss_arena_bg.h"
 #include "inventory_cross.h"
+#include "inventory_bg.h"
 #include "hud.h"
 #include "camp_bg.h"
 #include "title_bg.h"
@@ -19,6 +25,10 @@
 #include "cave_texture.h"
 
 #define TS 32
+/* pulo: sobe rapido e cai ainda mais rapido (antes parecia flutuar) */
+#define JUMP_V   -10.8f
+#define GRAV_UP   0.60f
+#define GRAV_DOWN 0.85f
 #define MW 210
 #define MH 14
 #define MAXE 48
@@ -254,7 +264,7 @@ static char map[MH][MW + 1];
 static int solid_at(int tx, int ty){
     if(tx < 0 || tx >= MW || ty < 0) return 1;
     if(ty >= MH) return 0;
-    char c = map[ty][tx]; return c == '#' || c == 'G' || c == 'D';
+    char c = map[ty][tx]; return c == '#' || c == 'G' || c == 'D' || c == 'B';
 }
 static int box_hits(float x, float y, float w, float h){
     int x0 = (int)floorf((x - w / 2) / TS), x1 = (int)floorf((x + w / 2 - 0.01f) / TS);
@@ -289,14 +299,16 @@ static void build_map(void){
     for(int x = 4; x < MW - 4; x++) if(hash2(x, 7) % 5 == 0){ map[2][x] = '#'; if(hash2(x, 9) % 3 == 0) map[3][x] = '#'; }
     /* area de inicio e obstaculos */
     add_wall(40, 2); add_wall(70, 2); add_wall(100, 2); add_wall(134, 2);
-    add_plat(33, 4, 10);                       /* nicho da espada */
+    /* A espada fica no piso; removido o nicho suspenso que nao tinha funcao de salto. */
+    /* Caminho de saltos: plataformas escalonadas sobre os fossos.
+       Cada subida tem um apoio intermediario; as descidas voltam ao piso. */
     add_pit(24, 3); add_pit(52, 3); add_pit(84, 3); add_pit(110, 3); add_pit(140, 3); add_pit(158, 2);
-    add_plat(21, 4, 10); add_plat(49, 3, 10); add_plat(81, 3, 10);
-    add_plat(60, 5, 10); add_plat(63, 3, 8);
-    add_plat(92, 4, 10); add_plat(95, 3, 8);
-    add_plat(107, 3, 10); add_plat(118, 4, 10); add_plat(121, 3, 8);
-    add_plat(137, 3, 10); add_plat(146, 5, 10); add_plat(149, 3, 8);
-    add_plat(155, 3, 10);
+    add_plat(21, 4, 10);
+    add_plat(49, 4, 10); add_plat(57, 4, 9); add_plat(65, 5, 10);
+    add_plat(81, 4, 10); add_plat(89, 4, 9); add_plat(97, 4, 10);
+    add_plat(107, 4, 10); add_plat(115, 4, 9); add_plat(123, 5, 10);
+    add_plat(137, 4, 10); add_plat(145, 4, 9); add_plat(153, 4, 10);
+    add_plat(160, 3, 10);
     /* corredor curto antes da arena */
     add_wall(166, 2);
     /* tochas */
@@ -311,7 +323,7 @@ static void build_map(void){
 }
 
 /* ---------- entidades ---------- */
-enum { E_NONE, E_BAT, E_SPIDER, E_BRUTE, E_BOSS, E_SKEL };
+enum { E_NONE, E_BAT, E_SPIDER, E_WOLF, E_BOSS, E_SKEL };
 typedef struct { int type, alive, dir, hp, hurt, hitid, t, st, active, mhp, bar_t; float x, y, vx, vy, bx, by, trail; } Ent;
 typedef struct { float x, y, vx, vy; int life; u32 col; } Part;
 typedef struct { int kind; float x, y, vy; int on; } Item; /* 0 vazio 1 coracao 2 espada */
@@ -325,7 +337,7 @@ static void add_ent(int type, int tx, float yoff){
     for(int i = 0; i < MAXE; i++) if(!ents[i].type){
         Ent *e = &ents[i]; memset(e, 0, sizeof(*e));
         e->type = type; e->alive = 1; e->dir = -1; e->x = tx * TS + TS / 2; e->y = 12 * TS + yoff;
-        e->hp = type == E_BAT ? 1 : type == E_SPIDER ? 2 : type == E_BRUTE ? 5 : type == E_SKEL ? 8 : 28;
+        e->hp = type == E_BAT ? 1 : type == E_SPIDER ? 2 : type == E_WOLF ? 5 : type == E_SKEL ? 8 : 28;
         e->mhp = e->hp; e->trail = (float)e->hp;
         e->bx = e->x; e->by = e->y; e->t = (int)(rnd() % 100);
         if(type == E_BAT){ e->y = 8 * TS + (float)(rnd() % 50); e->by = e->y; }
@@ -344,7 +356,7 @@ static void burst(float x, float y, int n, u32 col, float spd){
 }
 
 /* ---------- jogador ---------- */
-enum { ST_TITLE, ST_LIE, ST_RISE, ST_PLAY, ST_DEAD, ST_OVER, ST_WIN, ST_CUT, ST_ABS, ST_SKILL, ST_CAMP, ST_TALK, ST_FADE, ST_SIT, ST_ONLINE };
+enum { ST_TITLE, ST_LIE, ST_RISE, ST_PLAY, ST_DEAD, ST_OVER, ST_WIN, ST_CUT, ST_ABS, ST_SKILL, ST_CAMP, ST_TALK, ST_FADE, ST_SIT, ST_ONLINE, ST_BOSS_CUT };
 typedef struct {
     float x, y, vx, vy; int dir, ground, hp, maxhp, sword, invul, hurt, atk, atkcd, swing, crouch, land, t;
     float safex, safey, chkx, chky; int kills, wasground, stick;
@@ -357,6 +369,8 @@ typedef struct {
 static Player P;
 static int state, st_t, msg_t; static const char *msg1, *msg2;
 static int boss_dead, boss_started, hint_t, prev_btn, shake;
+static int boss_cut_t, boss_gate_progress;
+static int sword_pickup_t, sword_pickup_item;
 static unsigned btn_press;
 static int checkpoint_n;
 static int abs_i; static float abs_x0, abs_y0;     /* chama roxa sendo absorvida pelo Arthur */
@@ -365,9 +379,11 @@ static int cut_t, cut_done, skel_awake, skel_active, att_t, story_shown;
 /* acampamento do comeco: in_camp = cena do acampamento (o jogo comeca la), camp_talked = ja falou com o cavaleiro */
 static int in_camp, camp_talked, talk_i, talk_t, got_soda, fade_in;
 static int title_sel, title_msg_t, quit_flag, title_ready, online_sel, online_msg_t;
-static int paused, pause_sel, pause_msg_t;   /* menu de pausa (Start): faixa escolhida e aviso "em breve" */   /* lobby: opcao escolhida, aviso "em breve", pedido de sair */
-#define SKEL_TX 24
-#define CUT_TRIGGER_X (SKEL_TX * TS + 16 - 210)
+static int paused, pause_sel, pause_msg_t;   /* menu de pausa (Start) */
+static int inventory_open, inventory_sel;   /* lobby: opcao escolhida, aviso "em breve", pedido de sair */
+#define SKEL_TX 18
+/* A cutscene comeca quando Arthur ja esta perto do esqueleto, mantendo os dois na mesma area da tela. */
+#define CUT_TRIGGER_X (SKEL_TX * TS + 16 - 80)
 #define CAVE_RETURN_X (2 * TS + 16)
 #define SKEL_GATE_X 4
 #define CAMP_FLOOR 307
@@ -379,16 +395,17 @@ static void set_msg(const char *a, const char *b, int t){ msg1 = a; msg2 = b; ms
 static void reset_world(void){
     build_map();
     memset(ents, 0, sizeof(ents)); memset(parts, 0, sizeof(parts)); memset(items, 0, sizeof(items)); memset(bones, 0, sizeof(bones)); memset(&corpse, 0, sizeof(corpse));
-    int bats[] = { 18, 47, 62, 90, 106, 130, 148, 160 };
+    int bats[] = { 10, 47, 62, 90, 106, 130, 148, 160 };
     int spiders[] = { 29, 45, 56, 76, 96, 116, 126, 144, 152, 163 };
     int brutes[] = { 78, 114, 150, 164 };
     for(unsigned i = 0; i < sizeof(bats) / sizeof(int); i++) add_ent(E_BAT, bats[i], 0);
     for(unsigned i = 0; i < sizeof(spiders) / sizeof(int); i++) add_ent(E_SPIDER, spiders[i], 0);
-    for(unsigned i = 0; i < sizeof(brutes) / sizeof(int); i++) add_ent(E_BRUTE, brutes[i], 0);
-    add_ent(E_BOSS, 192, 0);
+    for(unsigned i = 0; i < sizeof(brutes) / sizeof(int); i++) add_ent(E_WOLF, brutes[i], 0);
+    add_ent(E_BOSS, 199, 0);
+    boss_cut_t = 0; boss_gate_progress = 0;
     add_ent(E_SKEL, SKEL_TX, 0);
-    cut_done = 0; skel_awake = 0; skel_active = 0; att_t = 0; skel_gate_locked = 0;
-    items[0].kind = 2; items[0].x = 34.5f * TS + 16; items[0].y = 10 * TS - 14; items[0].on = 1; items[0].vy = 0;
+    sword_pickup_t = 0; sword_pickup_item = -1; cut_done = 0; skel_awake = 0; skel_active = 0; att_t = 0; skel_gate_locked = 0;
+    items[0].kind = 2; items[0].x = 34.5f * TS + 16; items[0].y = 12 * TS - 14; items[0].on = 1; items[0].vy = 0;
     boss_dead = 0; boss_started = 0;
 }
 
@@ -411,7 +428,7 @@ static void hud_tick(void){
 }
 
 void game_init(void){
-    memset(&P, 0, sizeof(P)); paused = 0; pause_sel = 0; pause_msg_t = 0;
+    memset(&P, 0, sizeof(P)); paused = 0; pause_sel = 0; pause_msg_t = 0; inventory_open = 0; inventory_sel = 0;
     state = ST_TITLE; st_t = 0; frame_cnt = 0; prev_btn = 0;
     in_camp = 0; camp_talked = 0; talk_i = 0; talk_t = 0; got_soda = 0; fade_in = 0;
     title_sel = 0; title_msg_t = 0; quit_flag = 0; online_sel = 0; online_msg_t = 0;
@@ -449,18 +466,18 @@ static void hurt_player(int dmg, float fromx){
 /* X no chao: combo de 3 golpes (corte, golpe de volta, pancada final forte). X no ar: mergulho com quique. */
 static void stick_attack(void){
     P.swing++;
-    if(!P.ground){ P.atype = 5; P.alen = P.atk = 18; P.atkcd = 20; if(P.vy < 6) P.vy = 6; return; }
+    if(!P.ground){ P.atype = 5; P.alen = P.atk = 14; P.atkcd = 13; if(P.vy < 6) P.vy = 6; return; }
     int st = P.combo_t > 0 ? P.combo + 1 : 1; if(st > 3) st = 1;
     P.combo = st; P.atype = st;
-    P.alen = P.atk = st == 1 ? 12 : st == 2 ? 11 : 22;
-    P.atkcd = P.alen - 2 + (st == 3 ? 8 : 0);
-    P.combo_t = P.alen + 24;
+    P.alen = P.atk = st == 1 ? 9 : st == 2 ? 8 : 16;
+    P.atkcd = P.alen - 3 + (st == 3 ? 3 : 0);
+    P.combo_t = P.alen + 22;
     P.vx += P.dir * (st == 3 ? 3.0f : 1.4f);
 }
 
 /* ---------- fogueiras: sentar ao lado recarrega os refrigerantes e vira ponto de controle ---------- */
 #define FIRE_N 3
-static const int FIRE_TX[FIRE_N] = { 16, 66, 124 };
+static const int FIRE_TX[FIRE_N] = { 12, 66, 124 };
 static int near_fire(void){
     for(int i = 0; i < FIRE_N; i++) if(fabsf(P.x - (FIRE_TX[i] * TS + 16)) < 48) return i;
     return -1;
@@ -502,6 +519,17 @@ static void update_player(const Pad *pad){
     if(run && mv){ hud_stam -= 0.30f; if(hud_stam <= 0){ hud_stam = 0; hud_stam_lock = 1; } }
     else { hud_stam += 0.50f; if(hud_stam > 100.0f) hud_stam = 100.0f; if(hud_stam_lock && hud_stam >= 30.0f) hud_stam_lock = 0; }
     P.t++;
+    if(sword_pickup_t > 0){
+        P.vx = 0; P.vy = 0; P.atk = 0; P.crouch = 0;
+        sword_pickup_t++;
+        if(sword_pickup_t >= 112){
+            if(sword_pickup_item >= 0 && sword_pickup_item < MAXI) items[sword_pickup_item].kind = 0;
+            P.sword = 1; sword_pickup_t = 0; sword_pickup_item = -1;
+            burst(P.x, P.y - 35, 24, 0xFFFFD080u, 3.0f);
+            set_msg("VOCE RETIROU A ESPADA!", "X: ATACAR - MAIS DANO E ALCANCE", 200);
+        }
+        return;
+    }
     if(P.invul > 0) P.invul--;
     if(P.atkcd > 0) P.atkcd--;
     if(P.dashcd > 0) P.dashcd--;
@@ -518,8 +546,8 @@ static void update_player(const Pad *pad){
     if(state == ST_DEAD){
         P.vy += 0.5f; P.vx *= 0.9f; int g; move_box(&P.x, &P.y, 18, 20, &P.vx, &P.vy, &g); P.ground = g; return;
     }
-    /* refrigerante DOLY: D-pad cima bebe e cura 2 coracoes */
-    if((btn_press & B_UP) && state == ST_PLAY){
+    /* Curar com B: consome um DOLY e recupera 2 coracoes. */
+    if((btn_press & B_B) && state == ST_PLAY){
         if(P.soda <= 0){ if(got_soda) set_msg("SEM REFRIGERANTES!", "", 70); }
         else if(P.hp >= P.maxhp) set_msg("VIDA CHEIA!", "", 60);
         else {
@@ -527,9 +555,9 @@ static void update_player(const Pad *pad){
             burst(P.x, P.y - 40, 26, 0xFF7CE06Au, 3.2f); burst(P.x, P.y - 30, 12, 0xFFFFD060u, 2.4f);
         }
     }
-    /* agachar */
-    int want_crouch = (pad->btn & (B_B | B_DOWN)) && P.ground;
-    if(want_crouch) P.crouch++; else if(P.crouch && !box_hits(P.x, P.y, 18, 64)) P.crouch = 0; else if(P.crouch && !(pad->btn & (B_B | B_DOWN))) { /* preso embaixo de teto: continua agachado */ }
+    /* Agachar agora usa apenas o direcional para baixo; B fica reservado para curar. */
+    int want_crouch = (pad->btn & B_DOWN) && P.ground;
+    if(want_crouch) P.crouch++; else if(P.crouch && !box_hits(P.x, P.y, 18, 64)) P.crouch = 0; else if(P.crouch && !(pad->btn & B_DOWN)) { /* preso embaixo de teto: continua agachado */ }
     int crouching = P.crouch > 0;
     float maxs = crouching ? 0.9f : (run ? 2.9f : 1.5f);
     if(P.atk > 0) maxs *= 0.4f;
@@ -538,8 +566,8 @@ static void update_player(const Pad *pad){
     else { P.vx *= P.ground ? 0.72f : 0.97f; if(fabsf(P.vx) < 0.05f) P.vx = 0; }
     if(P.vx > maxs) P.vx *= 0.9f; if(P.vx < -maxs) P.vx *= 0.9f;
     /* pular */
-    if((btn_press & B_A) && P.ground && !crouching){ P.vy = -10.0f; P.ground = 0; burst(P.x, P.y, 4, 0xFF6B5A48u, 1.5f); }
-    if(!(pad->btn & B_A) && P.vy < -4.0f) P.vy += 0.5f; /* pulo variavel */
+    if((btn_press & B_A) && P.ground && !crouching){ P.vy = JUMP_V; P.ground = 0; burst(P.x, P.y, 4, 0xFF6B5A48u, 1.5f); }
+    if(!(pad->btn & B_A) && P.vy < -4.0f) P.vy += 0.8f; /* pulo variavel */
     /* sentar na fogueira (X perto dela, no chao) */
     if((btn_press & B_X) && state == ST_PLAY && P.ground && P.atk == 0 && !crouching && P.dashing == 0 && near_fire() >= 0){
         sit_start(near_fire()); return;
@@ -551,9 +579,14 @@ static void update_player(const Pad *pad){
     if((btn_press & B_X) && P.atkcd == 0 && !crouching){
         if(P.stick && !P.sword) stick_attack();
         else if(P.sword){
-            P.sword_combo ^= 1; P.atype = P.sword_combo ? 6 : 7;
-            P.alen = P.atk = 16; P.atkcd = 19; P.swing++;
-            P.vx += P.dir * 0.8f;
+            /* Combo da espada: quatro cortes encadeados inspirados no video. */
+            static const int sword_moves[4] = { 6, 7, 10, 11 };
+            P.atype = sword_moves[P.sword_combo & 3];
+            P.sword_combo = (P.sword_combo + 1) & 3;
+            P.alen = P.atk = (P.atype == 11 ? 19 : 16);
+            P.atkcd = 17; P.swing++;
+            P.vx += P.dir * (P.atype == 11 ? 1.35f : 0.8f);
+            music_sfx_play(P.atype == 11 ? 2 : 1);
         } else {
             P.atk = 12; P.atkcd = 26; P.swing++; P.vx += P.dir * 1.2f;
         }
@@ -561,16 +594,18 @@ static void update_player(const Pad *pad){
     /* LT: investida perfurante da espada, com pequeno avanço */
     if((btn_press & B_LT) && P.sword && P.atkcd == 0 && !crouching && P.dashing == 0){
         P.atype = 8; P.alen = P.atk = 20; P.atkcd = 30; P.swing++;
+        music_sfx_play(2);
         P.vx += P.dir * 3.0f; burst(P.x + P.dir * 18, P.y - 34, 7, 0xFFD9E6F8u, 2.0f);
     }
     /* Y: especial vermelho, disponivel quando a barra enche */
     if((btn_press & B_Y) && P.sword && hud_sword_charge >= 100.0f && P.atk == 0 && !crouching){
         P.atype = 9; P.alen = P.atk = 28; P.atkcd = 38; P.swing++;
+        music_sfx_play(3);
         hud_sword_charge = 0.0f; shake = 8;
         burst(P.x + P.dir * 24, P.y - 34, 28, 0xFFFF3030u, 4.0f);
     }
     if((btn_press & B_Y) && P.stick && !P.sword && P.spincd == 0 && P.atk < 5 && !crouching){
-        P.swing++; P.atype = 4; P.alen = P.atk = 20; P.atkcd = 22; P.spincd = SPIN_CD; P.combo_t = 0;
+        P.swing++; P.atype = 4; P.alen = P.atk = 16; P.atkcd = 15; P.spincd = SPIN_CD; P.combo_t = 0;
         shake = 3; burst(P.x, P.y - 30, 6, 0xFFB08A4Au, 2.0f);
     }
     /* dash: RB, impulso rapido para frente (no chao ou no ar), recarga curta */
@@ -578,7 +613,7 @@ static void update_player(const Pad *pad){
         P.dashing = 11; P.dashcd = 38; P.vy = 0; burst(P.x - P.dir * 8, P.y - 30, 8, 0xFFE8E0D0u, 2.2f); shake = 2;
     }
     if(P.dashing > 0){ P.dashing--; P.vy = 0; P.vx = P.dir * 6.5f; if(P.dashing == 0) P.dashrec = 5; }
-    else { P.vy += 0.5f; if(P.vy > 12) P.vy = 12; }
+    else { P.vy += (P.vy < 0 ? GRAV_UP : GRAV_DOWN); if(P.vy > 15) P.vy = 15; }
     int was = P.ground, g;
     float h = crouching ? 40.0f : 64.0f;
     move_box(&P.x, &P.y, 18, h, &P.vx, &P.vy, &g);
@@ -603,15 +638,32 @@ static void update_player(const Pad *pad){
     if(P.x > 60 * TS && checkpoint_n < 1){ checkpoint_n = 1; P.chkx = 60 * TS; P.chky = 12 * TS; set_msg("PONTO DE CONTROLE", "", 120); }
     if(P.x > 120 * TS && checkpoint_n < 2){ checkpoint_n = 2; P.chkx = 120 * TS; P.chky = 12 * TS; set_msg("PONTO DE CONTROLE", "", 120); }
     /* arena do chefe */
-    if(!boss_started && P.x > 172 * TS){
-        boss_started = 1; for(int y = 2; y <= 11; y++) map[y][170] = 'D';
-        set_msg("O GUARDIAO DA CAVERNA!", "NAO HA VOLTA...", 180); shake = 12;
-        checkpoint_n = 3; P.chkx = 168 * TS; P.chky = 12 * TS;
+    /* A luta so comeca quando Arthur alcanca o meio da arena. As duas grades
+       descem, a camera enquadra a sala e o Golem entra antes de liberar o controle. */
+    if(!boss_started && state == ST_PLAY && P.x > 180 * TS){
+        boss_cut_t = 0; boss_gate_progress = 0;
+        for(int y = 2; y <= 11; y++){ map[y][170] = 'B'; map[y][189] = 'B'; }
+        for(int ei = 0; ei < MAXE; ei++) if(ents[ei].type == E_BOSS){
+            ents[ei].x = 187 * TS + 16; ents[ei].y = 12 * TS; ents[ei].vx = ents[ei].vy = 0;
+            ents[ei].st = 3; ents[ei].t = 0; ents[ei].dir = -1; ents[ei].active = 0;
+        }
+        checkpoint_n = 3; P.chkx = 172 * TS; P.chky = 12 * TS;
+        P.vx = P.vy = 0; P.atk = 0; P.invul = 999;
+        camx = 170 * TS; if(camx < 0) camx = 0; camy = 88;
+        state = ST_BOSS_CUT; st_t = 0; set_msg("AS GRADES ESTAO FECHANDO...", "NAO HA COMO ESCAPAR!", 100); shake = 8;
+        return;
     }
     /* cutscene: Arthur encontra o esqueleto */
     if(!cut_done && state == ST_PLAY && P.ground && P.x > CUT_TRIGGER_X){
         cut_done = 1; skel_awake = 1; cut_t = 0; att_t = 0;
         skel_gate_locked = 1; for(int gy = 2; gy <= 11; gy++) map[gy][SKEL_GATE_X] = 'D';
+        /* Enquadra Arthur e o esqueleto juntos desde o primeiro quadro da cena. */
+        for(int ei = 0; ei < MAXE; ei++) if(ents[ei].type == E_SKEL){
+            camx = (int)((P.x + ents[ei].x) * 0.5f) - SCR_W / 2;
+            camy = (int)P.y - 230;
+            break;
+        }
+        if(camx < 0) camx = 0;
         state = ST_CUT; P.vx = 0; P.vy = 0; P.dir = 1; P.atk = 0; P.crouch = 0; hint_t = 0;
     }
     /* vitoria */
@@ -623,8 +675,8 @@ static int ent_box(const Ent *e, float *w, float *h){
     switch(e->type){
         case E_BAT: *w = 22; *h = 16; return 1;
         case E_SPIDER: *w = 28; *h = 16; return 1;
-        case E_BRUTE: *w = 30; *h = 54; return 1;
-        case E_BOSS: *w = 56; *h = 84; return 1;
+        case E_WOLF: *w = 42; *h = 64; return 1;
+        case E_BOSS: *w = 72; *h = 92; return 1;
         case E_SKEL: *w = 24; *h = 64; return 1;
     }
     return 0;
@@ -691,7 +743,7 @@ static void damage_ent(Ent *e, int dmg){
     if(e->hp <= 0){
         if(e->type == E_BOSS){
             boss_dead = 1; burst(e->x, e->y - 40, 80, 0xFF9AA0A8u, 5.0f); shake = 30;
-            for(int y = 2; y <= 11; y++){ if(map[y][170] == 'D') map[y][170] = '.'; if(map[y][203] == 'G') map[y][203] = '.'; }
+            for(int y = 2; y <= 11; y++){ if(map[y][170] == 'B' || map[y][170] == 'D') map[y][170] = '.'; if(map[y][189] == 'B') map[y][189] = '.'; if(map[y][203] == 'G') map[y][203] = '.'; }
             e->alive = 0; e->type = E_NONE;
             set_msg("A GAIOLA SE ABRIU!", "VA ATE ISABELE!", 240);
         } else {
@@ -730,22 +782,36 @@ static void update_ents(void){
             e->x += e->vx; e->y += e->vy; e->dir = e->vx >= 0 ? 1 : -1;
             if(box_hits(e->x, e->y, w, h)){ e->x -= e->vx * 2; e->y -= e->vy * 2; e->vx = -e->vx; e->vy = -e->vy; }
         } else if(e->type == E_SPIDER){
-            float sp = adx < 200 ? 1.15f : 0.55f;
+            float sp = adx < 200 ? 1.15f : 0.75f;
             if(adx < 200 && state == ST_PLAY) e->dir = dx > 0 ? 1 : -1;
-            else if(fabsf(e->x - e->bx) > 90) e->dir = e->x > e->bx ? -1 : 1;
+            /* sem ancora: anda de ponta a ponta ate bater na parede ou na borda */
             float nx = e->x + e->dir * (w / 2 + 3);
             int ahead_wall = solid_at((int)(nx / TS), (int)((e->y - 8) / TS));
             int ahead_gap = !solid_at((int)(nx / TS), (int)((e->y + 4) / TS));
             if(ahead_wall || ahead_gap){ e->dir = -e->dir; e->bx = e->x; }
             e->vx = e->dir * sp + (e->hurt > 0 ? e->vx * 0.5f : 0); e->vy += 0.5f; if(e->vy > 10) e->vy = 10;
             move_box(&e->x, &e->y, w, h, &e->vx, &e->vy, &g);
-        } else if(e->type == E_BRUTE){
-            int chase = adx < 240 && fabsf(P.y - e->y) < 70 && state == ST_PLAY;
-            if(chase) e->dir = dx > 0 ? 1 : -1; else if(fabsf(e->x - e->bx) > 70) e->dir = e->x > e->bx ? -1 : 1;
-            float sp = chase ? 1.05f : 0.45f;
-            float nx = e->x + e->dir * (w / 2 + 3);
-            if(solid_at((int)(nx / TS), (int)((e->y - 10) / TS)) || !solid_at((int)(nx / TS), (int)((e->y + 4) / TS))){ e->dir = -e->dir; e->bx = e->x; sp = 0; }
-            e->vx = e->dir * sp; e->vy += 0.5f; if(e->vy > 10) e->vy = 10;
+        } else if(e->type == E_WOLF){
+            if(e->active > 0) e->active--;
+            int chase = adx < 260 && fabsf(P.y - e->y) < 76 && state == ST_PLAY;
+            if(chase) e->dir = dx > 0 ? 1 : -1;
+            if(e->st > 0){
+                e->vx = 0; e->st++;
+                if(e->st == 9 && state == ST_PLAY && fabsf(P.y - e->y) < 72 &&
+                   ((e->dir > 0 && P.x > e->x && P.x - e->x < 72) ||
+                    (e->dir < 0 && P.x < e->x && e->x - P.x < 72)))
+                    hurt_player(1, e->x);
+                if(e->st > 16){ e->st = 0; e->active = 82; }
+            } else {
+                if(chase && adx < 66 && e->active == 0){ e->st = 1; e->vx = 0; }
+                else {
+                    float sp = chase ? 1.35f : 0.72f;
+                    float nx = e->x + e->dir * (w / 2 + 3);
+                    if(solid_at((int)(nx / TS), (int)((e->y - 10) / TS)) || solid_at((int)(nx / TS), (int)((e->y - h + 4) / TS)) || !solid_at((int)(nx / TS), (int)((e->y + 4) / TS))){ e->dir = -e->dir; e->bx = e->x; sp = 0; }
+                    e->vx = e->dir * sp;
+                }
+            }
+            e->vy += 0.5f; if(e->vy > 10) e->vy = 10;
             move_box(&e->x, &e->y, w, h, &e->vx, &e->vy, &g);
         } else if(e->type == E_SKEL){
             int chase = skel_active && adx < 320 && fabsf(P.y - e->y) < 70 && state == ST_PLAY;
@@ -768,22 +834,95 @@ static void update_ents(void){
             e->vx = e->dir * sp + (e->hurt > 0 ? e->vx * 0.5f : 0); e->vy += 0.5f; if(e->vy > 10) e->vy = 10;
             move_box(&e->x, &e->y, w, h, &e->vx, &e->vy, &g);
         } else if(e->type == E_BOSS){
-            /* st: 0 parado, 1 investida, 2 atordoado, 3 pulo */
+            /* Golem: salto entre os lados, queda de impacto, soco frontal e pancada na parede. */
             int rage = e->hp < 12;
-            e->dir = dx > 0 ? 1 : -1;
-            if(e->st == 0){ e->vx = 0; if(e->t > (rage ? 30 : 50)){ e->t = 0; e->st = (rnd() % 100 < 55) ? 1 : 3; if(e->st == 3){ e->vy = -11.5f; e->vx = clampf(dx / 38.0f, -4.0f, 4.0f); } } }
-            else if(e->st == 1){ e->vx = e->dir * (rage ? 4.2f : 3.2f); if(e->t > 70 || (box_hits(e->x + e->dir * 4, e->y, w, h))){ e->st = 2; e->t = 0; e->vx = 0; shake = 10; } }
-            else if(e->st == 2){ e->vx = 0; if(e->t > (rage ? 25 : 45)){ e->st = 0; e->t = 0; } }
-            else if(e->st == 3){ if(e->vy == 0 && e->t > 5){ e->st = 2; e->t = 0; e->vx = 0; shake = 14; burst(e->x, e->y, 20, 0xFF6B5A48u, 4.0f); } }
-            e->vy += 0.5f; if(e->vy > 12) e->vy = 12;
-            move_box(&e->x, &e->y, w, h, &e->vx, &e->vy, &g);
-            if(e->st == 3 && g) e->vy = 0;
+            if(e->st == 0){
+                e->vx = 0;
+                e->dir = dx > 0 ? 1 : -1;
+                if(e->t > (rage ? 24 : 38)){
+                    e->t = 0;
+                    if(adx < 138.0f && (rnd() % 100) < (rage ? 72 : 58)){
+                        e->st = 5; e->active = 0; /* prepara soco */
+                    } else if((rnd() % 100) < (rage ? 42 : 24)){
+                        e->st = 8; e->active = 0; /* corre para a lateral e bate na parede */
+                        e->bx = e->x < 188.0f * TS ? 176.5f * TS : 199.0f * TS;
+                        e->dir = e->bx > e->x ? 1 : -1;
+                    } else {
+                        e->st = 1; e->active = 0; /* prepara salto */
+                        e->bx = e->x < 188.0f * TS ? 198.0f * TS : 177.5f * TS;
+                        e->dir = e->bx > e->x ? 1 : -1;
+                    }
+                    e->vx = 0; e->vy = 0;
+                }
+            } else if(e->st == 1){ /* agacha antes de saltar */
+                e->vx = 0;
+                if(e->t >= (rage ? 10 : 16)){
+                    e->st = 3; e->t = 0; e->vy = rage ? -13.0f : -11.8f;
+                    e->vx = clampf((e->bx - e->x) / 24.0f, -5.0f, 5.0f);
+                }
+            } else if(e->st == 3){ /* cruza a arena no ar */
+                float remain = e->bx - e->x;
+                e->vx = clampf(remain * 0.12f, -5.2f, 5.2f);
+            } else if(e->st == 4){ /* cai no chao e cria onda de choque */
+                e->vx = 0;
+                if(e->t == 1){
+                    shake = rage ? 20 : 15;
+                    burst(e->x, e->y - 4, 34, 0xFFFF9A42u, 4.8f);
+                    burst(e->x - 35, e->y - 3, 16, 0xFF8C8178u, 3.2f);
+                    burst(e->x + 35, e->y - 3, 16, 0xFF8C8178u, 3.2f);
+                    if(!e->active && state == ST_PLAY && P.ground && fabsf(P.x - e->x) < (rage ? 118 : 96) && fabsf(P.y - e->y) < 82){
+                        hurt_player(2, e->x); e->active = 1;
+                    }
+                }
+                if(e->t > (rage ? 20 : 27)){ e->st = 2; e->t = 0; }
+            } else if(e->st == 2){ /* recupera da queda */
+                e->vx = 0;
+                if(e->t > (rage ? 18 : 30)){ e->st = 0; e->t = 0; }
+            } else if(e->st == 5){ /* prepara o punho */
+                e->vx = 0;
+                if(e->t >= (rage ? 8 : 13)){ e->st = 6; e->t = 0; e->active = 0; }
+            } else if(e->st == 6){ /* soco frontal: avanço curto e janela de dano */
+                e->vx = e->dir * (rage ? 3.0f : 2.2f);
+                if(e->t == 5 && !e->active){
+                    shake = 9; burst(e->x + e->dir * 48, e->y - 22, 18, 0xFFFFA34A, 3.8f);
+                    if(state == ST_PLAY && fabsf(P.y - e->y) < 76 && (P.x - e->x) * e->dir > 0 && fabsf(P.x - e->x) < 112)
+                        hurt_player(2, e->x);
+                    e->active = 1;
+                }
+                if(e->t > (rage ? 10 : 13)){ e->st = 7; e->t = 0; e->vx = 0; }
+            } else if(e->st == 7){ /* recolhe o braço */
+                e->vx = 0;
+                if(e->t > 20){ e->st = 0; e->t = 0; }
+            } else if(e->st == 8){ /* investida para uma das paredes */
+                e->vx = clampf((e->bx - e->x) * 0.18f, -5.0f, 5.0f);
+                if(fabsf(e->bx - e->x) < 9.0f || e->t > 38){ e->st = 9; e->t = 0; e->vx = 0; }
+            } else if(e->st == 9){ /* punho contra a parede: pedras caem */
+                e->vx = 0;
+                if(e->t == 1){
+                    shake = 18; burst(e->x + e->dir * 34, e->y - 35, 30, 0xFFB7A18A, 4.2f);
+                    burst(e->x + e->dir * 55, e->y - 5, 20, 0xFFFFA34A, 3.4f);
+                    if(state == ST_PLAY && fabsf(P.x - e->x) < 124 && fabsf(P.y - e->y) < 80)
+                        hurt_player(1, e->x);
+                }
+                if(e->t > 18){ e->st = 10; e->t = 0; }
+            } else if(e->st == 10){
+                e->vx = 0;
+                if(e->t > 26){ e->st = 0; e->t = 0; }
+            }
+            if(e->st == 1 || e->st == 3){
+                e->vy += 0.48f; if(e->vy > 12) e->vy = 12;
+                move_box(&e->x, &e->y, w, h, &e->vx, &e->vy, &g);
+                if(e->st == 3 && g && e->t > 5){ e->st = 4; e->t = 0; e->vx = 0; e->vy = 0; }
+            } else {
+                e->vy = 0;
+                move_box(&e->x, &e->y, w, h, &e->vx, &e->vy, &g);
+            }
         }
         /* contato com o jogador */
         if(state == ST_PLAY && e->type){
             float pw = 18, ph = P.crouch ? 40 : 64;
             if(overlap(P.x - pw / 2, P.y - ph, P.x + pw / 2, P.y, e->x - w / 2, e->y - h, e->x + w / 2, e->y)){
-                int d = e->type == E_BOSS ? 2 : 1; if(e->type == E_BRUTE && 0) d = 2;
+                int d = e->type == E_BOSS ? 2 : 1; if(e->type == E_WOLF && 0) d = 2;
                 hurt_player(d, e->x);
             }
         }
@@ -791,8 +930,8 @@ static void update_ents(void){
     /* golpes do graveto */
     if(P.atk > 0 && state == ST_PLAY && P.atype){
         int el = P.alen - P.atk, t = P.atype;
-        int lo = t == 3 ? 9 : 3, hi = t == 3 ? 15 : (t == 4 ? 14 : (t == 5 ? 17 : 8));
-        if(t == 3 && el == 10){ burst(P.x + P.dir * 40, P.y - 4, 10, 0xFF6B5A48u, 3.0f); shake = 6; }
+        int lo = t == 3 ? 6 : 2, hi = t == 3 ? 11 : (t == 4 ? 11 : (t == 5 ? 13 : (t == 10 ? 8 : (t == 11 ? 10 : 6))));
+        if(t == 3 && el == 7){ burst(P.x + P.dir * 40, P.y - 4, 10, 0xFF6B5A48u, 3.0f); shake = 6; }
         if(el >= lo && el <= hi){
             float x0, x1, y0 = P.y - 64, y1 = P.y - 6; int dmg = 1, fw = P.dir > 0;
             if(t == 1){ x0 = fw ? P.x - 4 : P.x - 42; x1 = fw ? P.x + 42 : P.x + 4; }
@@ -802,6 +941,8 @@ static void update_ents(void){
             else if(t == 5){ x0 = fw ? P.x - 12 : P.x - 36; x1 = fw ? P.x + 36 : P.x + 12; y0 = P.y - 22; y1 = P.y + 32; }
             else if(t == 6){ x0 = fw ? P.x - 8 : P.x - 58; x1 = fw ? P.x + 58 : P.x + 8; y0 = P.y - 62; y1 = P.y - 8; dmg = 2; }
             else if(t == 7){ x0 = fw ? P.x - 18 : P.x - 48; x1 = fw ? P.x + 48 : P.x + 18; y0 = P.y - 76; y1 = P.y - 4; dmg = 2; }
+            else if(t == 10){ x0 = fw ? P.x - 6 : P.x - 68; x1 = fw ? P.x + 68 : P.x + 6; y0 = P.y - 58; y1 = P.y - 12; dmg = 2; }
+            else if(t == 11){ x0 = fw ? P.x - 12 : P.x - 78; x1 = fw ? P.x + 78 : P.x + 12; y0 = P.y - 82; y1 = P.y + 1; dmg = 3; }
             else if(t == 8){ x0 = fw ? P.x - 4 : P.x - 76; x1 = fw ? P.x + 76 : P.x + 4; y0 = P.y - 48; y1 = P.y - 20; dmg = 3; }
             else { x0 = fw ? P.x - 12 : P.x - 72; x1 = fw ? P.x + 72 : P.x + 12; y0 = P.y - 84; y1 = P.y + 2; dmg = 5; }
             for(int i = 0; i < MAXE; i++){
@@ -816,7 +957,7 @@ static void update_ents(void){
                         burst(e->x, e->y - 22, t == 9 ? 18 : 7, t == 9 ? 0xFFFF3030u : 0xFFD9E6F8u, t == 9 ? 4.0f : 2.2f);
                     }
                     if(e->type && !boss) e->vx = side * (t == 3 ? 6.0f : t == 4 ? 4.0f : (t == 8 || t == 9) ? 5.0f : 2.8f);
-                    if(t == 3 || t == 8 || t == 9) shake = t == 9 ? 12 : 8;
+                    if(t == 3 || t == 8 || t == 9 || t == 11) shake = t == 9 ? 12 : 8;
                     if(t == 5){ P.vy = -8.0f; P.ground = 0; }
                 }
             }
@@ -846,7 +987,10 @@ static void update_items(void){
         }
         if(it->kind != 3 && state == ST_PLAY && fabsf(P.x - it->x) < 22 && P.y - 20 < it->y + 12 && P.y + 6 > it->y){
             if(it->kind == 1 && P.hp < P.maxhp){ P.hp++; it->kind = 0; burst(it->x, it->y, 10, 0xFFE04060u, 2); }
-            else if(it->kind == 2){ P.sword = 1; it->kind = 0; burst(it->x, it->y, 24, 0xFFFFE080u, 3); set_msg("VOCE ACHOU UMA ESPADA!", "X: ATACAR - MAIS DANO E ALCANCE", 200); }
+            else if(it->kind == 2 && (btn_press & B_A) && sword_pickup_t == 0){
+                sword_pickup_t = 1; sword_pickup_item = i; P.vx = P.vy = 0; P.dir = (it->x >= P.x) ? 1 : -1;
+                P.atk = 0; P.dashing = 0; P.crouch = 0; set_msg("", "", 0);
+            }
         }
     }
 }
@@ -922,8 +1066,8 @@ static void update_camp(const Pad *pad){
     float maxs = run ? 4.4f : 2.4f;   /* Arthur aparece em 2x no acampamento */
     if(mv){ P.vx += mv * (P.ground ? 0.5f : 0.3f); P.vx = clampf(P.vx, -maxs, maxs); P.dir = mv; }
     else { P.vx *= P.ground ? 0.72f : 0.97f; if(fabsf(P.vx) < 0.05f) P.vx = 0; }
-    if((btn_press & B_A) && P.ground){ P.vy = -10.0f; P.ground = 0; }
-    if(!P.ground){ P.vy += 0.5f; P.y += P.vy; if(P.y >= CAMP_FLOOR){ P.y = CAMP_FLOOR; P.vy = 0; P.ground = 1; } }
+    if((btn_press & B_A) && P.ground){ P.vy = JUMP_V; P.ground = 0; }
+    if(!P.ground){ P.vy += (P.vy < 0 ? GRAV_UP : GRAV_DOWN); P.y += P.vy; if(P.y >= CAMP_FLOOR){ P.y = CAMP_FLOOR; P.vy = 0; P.ground = 1; } }
     P.x += P.vx;
     if(P.x < CAMP_MINX){ P.x = CAMP_MINX; P.vx = 0; }
     if(P.x > CAMP_MAXX){ P.x = CAMP_MAXX; P.vx = 0; }
@@ -1015,13 +1159,32 @@ void game_update(const Pad *pad){
     if(!paused && (btn_press & B_START) && (state == ST_PLAY || state == ST_CAMP || state == ST_SIT)){ paused = 1; pause_sel = 0; pause_msg_t = 0; return; }
     if(paused){
         if(pause_msg_t > 0) pause_msg_t--;
-        if(btn_press & B_DOWN) pause_sel = (pause_sel + 1) % 3;
-        if(btn_press & B_UP) pause_sel = (pause_sel + 2) % 3;
-        if(btn_press & (B_START | B_B)) paused = 0;                  /* Start ou B de novo: continua */
+        if(inventory_open){
+            int count = (P.soda > 0) + (P.stick != 0) + (P.sword != 0) + (P.dash != 0);
+            if(count <= 0) inventory_sel = 0; else if(inventory_sel >= count) inventory_sel = count - 1;
+            if(btn_press & (B_B | B_START)){ inventory_open = 0; }
+            else if(count > 0 && (btn_press & (B_LEFT | B_UP))) inventory_sel = (inventory_sel + count - 1) % count;
+            else if(count > 0 && (btn_press & (B_RIGHT | B_DOWN))) inventory_sel = (inventory_sel + 1) % count;
+            else if((btn_press & B_A) && count > 0){
+                int idx = 0, kind = 0;
+                if(P.soda > 0){ if(idx == inventory_sel) kind = 1; idx++; }
+                if(P.stick){ if(idx == inventory_sel) kind = 2; idx++; }
+                if(P.sword){ if(idx == inventory_sel) kind = 3; idx++; }
+                if(P.dash){ if(idx == inventory_sel) kind = 4; }
+                if(kind == 1){
+                    if(P.hp < P.maxhp && P.soda > 0){ P.soda--; P.hp = imin(P.maxhp, P.hp + 2); P.drink = 50; burst(P.x, P.y - 40, 18, 0xFF7CE06Au, 2.8f); }
+                }
+            }
+            return;
+        }
+        if(btn_press & B_DOWN) pause_sel = (pause_sel + 1) % 4;
+        if(btn_press & B_UP) pause_sel = (pause_sel + 3) % 4;
+        if(btn_press & (B_START | B_B)) paused = 0;
         else if(btn_press & B_A){
-            if(pause_sel == 0) paused = 0;                           /* Continuar */
-            else if(pause_sel == 1) pause_msg_t = 120;               /* Configuracoes: ainda nao existe */
-            else { game_init(); }                                    /* Sair para o Menu: volta ao lobby */
+            if(pause_sel == 0) paused = 0;
+            else if(pause_sel == 1){ inventory_open = 1; inventory_sel = 0; }
+            else if(pause_sel == 2) pause_msg_t = 120;
+            else { game_init(); }
         }
         return;
     }
@@ -1054,6 +1217,23 @@ void game_update(const Pad *pad){
         update_parts(); return;
     case ST_CUT:
         update_cut(); return;
+    case ST_BOSS_CUT: {
+        boss_cut_t++; P.t++; P.vx = P.vy = 0; P.invul = 999;
+        if(boss_gate_progress < 320) boss_gate_progress += 14;
+        Ent *golem = 0; for(int i = 0; i < MAXE; i++) if(ents[i].type == E_BOSS){ golem = &ents[i]; break; }
+        if(boss_cut_t == 22){ shake = 20; burst(170 * TS + 16, 12 * TS - 5, 34, 0xFF9B9290u, 3.8f); burst(189 * TS + 16, 12 * TS - 5, 34, 0xFF9B9290u, 3.8f); set_msg("AS SAIDAS FORAM SELADAS!", "O GOLEM ESTA SE APROXIMANDO...", 100); }
+        if(golem){
+            golem->t++; golem->dir = -1; golem->st = boss_cut_t < 78 ? 3 : 0;
+            if(boss_cut_t < 72){
+                float target = 184.0f * TS + 16.0f;
+                if(golem->x > target) golem->x -= 2.8f;
+                golem->y = 12 * TS - (boss_cut_t > 30 ? sinf((boss_cut_t - 30) * 0.11f) * 48.0f : 0.0f);
+            } else { golem->x = 184.0f * TS + 16.0f; golem->y = 12 * TS; golem->st = 0; }
+        }
+        if(boss_cut_t == 78){ shake = 16; burst(184 * TS + 16, 12 * TS - 4, 48, 0xFFFF9A42u, 4.6f); set_msg("GOLEM DA CAVERNA!", "A LUTA COMECOU!", 150); }
+        if(boss_cut_t >= 112){ state = ST_PLAY; st_t = 0; boss_started = 1; P.invul = 60; hint_t = 240; if(golem){ golem->st = 0; golem->t = 0; } }
+        update_parts(); return;
+    }
     case ST_CAMP: update_camp(pad); update_parts(); return;
     case ST_TALK: update_talk(); update_parts(); return;
     case ST_FADE: P.t++; if(st_t >= 45) camp_exit(); return;
@@ -1082,8 +1262,8 @@ void game_update(const Pad *pad){
         if(btn_press & (B_A | B_START)){
             /* volta ao ultimo ponto de controle (so levanta, sem repetir a abertura) */
             P.hp = P.maxhp; spawn_player(P.chkx, P.chky, 0); state = ST_RISE; st_t = 0;
-            for(int i = 0; i < MAXE; i++) if(ents[i].type == E_BOSS){ ents[i].hp = 28; ents[i].st = 0; ents[i].t = 0; ents[i].x = 192 * TS + 16; ents[i].y = 12 * TS; }
-            if(boss_started){ boss_started = 0; for(int y = 2; y <= 11; y++) if(map[y][170] == 'D') map[y][170] = '.'; }
+            for(int i = 0; i < MAXE; i++) if(ents[i].type == E_BOSS){ ents[i].hp = 28; ents[i].st = 0; ents[i].t = 0; ents[i].x = 187 * TS + 16; ents[i].y = 12 * TS; }
+            if(boss_started || boss_cut_t){ boss_started = 0; boss_cut_t = 0; boss_gate_progress = 0; for(int y = 2; y <= 11; y++){ if(map[y][170] == 'B' || map[y][170] == 'D') map[y][170] = '.'; if(map[y][189] == 'B') map[y][189] = '.'; } }
             set_msg("", "", 0);
         }
         update_parts(); return;
@@ -1098,6 +1278,7 @@ void game_update(const Pad *pad){
     }
     /* ST_PLAY */
     update_player(pad);
+    if(state != ST_PLAY){ update_parts(); return; }
     fire_fx();
     update_ents(); update_items(); update_parts();
     if(hint_t > 0) hint_t--;
@@ -1162,16 +1343,26 @@ static void build_luts(void){
 }
 
 static void draw_background(void){
-    for(int y = 0; y < SCR_H; y++){
-        u32 c = 0xFF000000u | ((10 + y / 40) << 16) | ((12 + y / 34) << 8) | (20 + y / 24);
-        for(int x = 0; x < SCR_W; x++) FB[y * SCR_W + x] = c;
-    }
-    for(int sx = 0; sx < SCR_W; sx++){
-        float wx = sx + camx * 0.35f;
+    int arena_view = (state == ST_BOSS_CUT || boss_started || boss_dead);
+    for(int x = 0; x < SCR_W; x++){
+        float wx = x + camx * 0.35f;
         int ht = (int)(60 + 34 * sinf(wx * 0.011f) + 22 * sinf(wx * 0.037f + 1.3f)) - (int)(camy * 0.2f);
         int hb = (int)(50 + 30 * sinf(wx * 0.013f + 2.0f) + 18 * sinf(wx * 0.041f)) + (int)(camy * 0.2f);
-        for(int y = 0; y < ht && y < SCR_H; y++) if(y >= 0) FB[y * SCR_W + sx] = 0xFF0E1018u;
-        for(int y = SCR_H - hb; y < SCR_H; y++) if(y >= 0) FB[y * SCR_W + sx] = 0xFF0B0D14u;
+        int ax = camx + x - 170 * TS;
+        for(int y = 0; y < SCR_H; y++){
+            u32 px = 0xFF000000u | ((10 + y / 40) << 16) | ((12 + y / 34) << 8) | (20 + y / 24);
+            if(y < ht) px = 0xFF0E1018u;
+            if(y >= SCR_H - hb) px = 0xFF0B0D14u;
+            if(arena_view){
+                int ay = camy + y - 82;
+                if(ax >= 0 && ax < BOSS_ARENA_BG_W && ay >= 0 && ay < BOSS_ARENA_BG_H){
+                    unsigned short v = BOSS_ARENA_BG[ay * BOSS_ARENA_BG_W + ax];
+                    unsigned rr = (v >> 11) & 31, gg = (v >> 5) & 63, bb = v & 31;
+                    px = 0xFF000000u | ((rr * 255 / 31) << 16) | ((gg * 255 / 63) << 8) | (bb * 255 / 31);
+                }
+            }
+            FB[y * SCR_W + x] = px;
+        }
     }
 }
 
@@ -1194,6 +1385,17 @@ static void draw_tile(int tx, int ty, int sx, int sy){
             if((i == 0 || j == 0) && !up) col = mix(col, -12, -12, -10);
             if(c == 'D') col = mix(col, 5, 1, -4);
             FB[py * SCR_W + px] = col;
+        }
+    } else if(c == 'B'){
+        /* grade de ferro descendo do teto durante a cutscene do chefe */
+        int local = boss_gate_progress - (ty - 2) * TS;
+        if(local < 0) local = 0;
+        if(local > TS) local = TS;
+        if(local > 0){
+            rect(sx + 1, sy, TS - 2, 3, 0xFF29252Au);
+            for(int gx = 5; gx < TS; gx += 9) rect(sx + gx, sy, 3, local, 0xFF777982u);
+            if(local > 8) rect(sx + 1, sy + local - 5, TS - 2, 4, 0xFF45434Au);
+            if(local > 22) rect(sx + 1, sy + local - 2, TS - 2, 2, 0xFFB07A38u);
         }
     } else if(c == 'R'){
         /* arco de pedra da passagem de retorno */
@@ -1266,17 +1468,13 @@ static void draw_enemy(const Ent *e0){
         else if(adx < 280 && state == ST_PLAY) f = 12 + ((e.t / 4) % 6);
         else f = (e.t / 6) % 6;
         img_draw_fit_dir(&SPIDER_IMG[f], sx, sy - 20, 48, 36, d, 256);
-    } else if(e.type == E_BRUTE){
-        int bob = (e.t / 12) % 2; u32 sk = 0xFF5E7A48u;
-        rectd(sx, sy - 54 + bob, -6, 12, 4, d, 0xFF3A3028u);
-        rect(sx - 12, sy - 40 + bob, 24, 26, sk); rect(sx - 12, sy - 40 + bob, 24, 8, 0xFF4A6038u);
-        rect(sx - 7, sy - 52 + bob, 14, 13, sk);
-        rectd(sx, sy - 48 + bob, 2, 4, 3, d, 0xFFFFE060u); rectd(sx, sy - 44 + bob, 2, 6, 2, d, 0xFFEEEEDDu);
-        rect(sx - 11, sy - 16, 9, 16, 0xFF3A3028u); rect(sx + 2, sy - 16, 9, 16, 0xFF3A3028u);
-        rectd(sx, sy - 38 + bob, 10, 7, 24, d, sk);
-        int sw = e.t % 40 < 8 ? 6 : 0;
-        rectd(sx, sy - 44 + bob - sw, 14, 6, 30, d, 0xFF6B4A28u); rectd(sx, sy - 50 + bob - sw, 11, 12, 12, d, 0xFF7A5A32u);
-        rect(sx - 11, sy - 36 + bob, 22, 5, 0xFF3A2A1Eu);
+    } else if(e.type == E_WOLF){
+        int f;
+        if(e.hurt > 0) f = 0;
+        else if(e.st > 0) f = (e.st - 1) < 16 ? (e.st - 1) : 15;
+        else f = (e.t / 7) % 16;
+        const Img *im = e.st > 0 ? &WOLF_ATTACK_IMG[f] : &WOLF_WALK_IMG[f];
+        img_draw_fit_dir(im, sx, sy - 44, 82, 88, d, 256);
     } else if(e.type == E_SKEL){
         int f;
         if(e.hurt > 0) f = SK_HURT;
@@ -1285,17 +1483,23 @@ static void draw_enemy(const Ent *e0){
         else f = SK_IDLE + (e.t / 16) % SK_N_IDLE;
         if(f == SK_HURT) img_draw(&SK_IMG[f], sx, sy, d, 256); else skel_draw(f, sx, sy, d, e.t, e.vx);
     } else if(e.type == E_BOSS){
-        int rage = e.hp < 12, bob = e.st == 2 ? 6 : (e.t / 10) % 2; u32 rk = rage ? 0xFF6E5048u : 0xFF5C5E66u, dk = rage ? 0xFF4A3028u : 0xFF3A3C44u;
-        rect(sx - 24, sy - 44, 16, 44, dk); rect(sx + 8, sy - 44, 16, 44, dk);
-        rect(sx - 28, sy - 84 + bob, 56, 46, rk);
-        rect(sx - 28, sy - 84 + bob, 56, 6, 0xFF7A7C86u);
-        rectd(sx, sy - 70 + bob, 22, 14, 34, d, dk); rectd(sx, sy - 70 + bob, -36, 14, 34, d, dk);
-        rect(sx - 16, sy - 104 + bob, 32, 24, rk);
-        for(int k = 0; k < 3; k++) rect(sx - 14 + k * 11, sy - 116 + bob, 6, 14, 0xFF8A8C96u);
-        u32 eye = rage ? 0xFFFF5020u : 0xFFFFB020u;
-        rect(sx - 10, sy - 96 + bob, 7, 5, eye); rect(sx + 3, sy - 96 + bob, 7, 5, eye);
-        rect(sx - 14, sy - 66 + bob, 28, 4, eye);
-        if(e.st == 1 && (e.t & 4)) rect(sx - 34, sy - 90 + bob, 68, 4, 0xFFFF8040u);
+        const Img *im = &GOLEM_IDLE_IMG[(e.t / 9) % 7];
+        if(e.st == 1 || e.st == 5) {
+            im = &GOLEM_ATTACK_IMG[(e.t / 5) % 2];
+        } else if(e.st == 3 || e.st == 8) {
+            im = &GOLEM_JUMP_IMG[(e.t / 4) % 5];
+        } else if(e.st == 4 || e.st == 9) {
+            im = &GOLEM_ATTACK_IMG[2 + ((e.t / 4) % 4)];
+        } else if(e.st == 6) {
+            im = &GOLEM_ATTACK_IMG[2 + ((e.t / 3) % 3)];
+        } else if(e.st == 7 || e.st == 10) {
+            im = &GOLEM_ATTACK_IMG[4 + ((e.t / 6) % 2)];
+        } else if(e.st == 2) {
+            im = &GOLEM_IDLE_IMG[5 + ((e.t / 9) % 2)];
+        }
+        img_draw_fit_dir(im, sx, sy - 47, 112, 112, d, 256);
+        if((e.st == 1 || e.st == 5 || e.st == 8) && (e.t & 4))
+            rect(sx - 42, sy - 102, 84, 3, 0xFFFF9A42u);
     }
     flash_on = 0;
 }
@@ -1321,7 +1525,7 @@ static void draw_enemy_bars(void){
         if(!e->type || e->type == E_BOSS || e->mhp <= 0) continue;
         if(!(e->bar_t > 0 || (e->type == E_SKEL && skel_active))) continue;
         int w, top;
-        switch(e->type){ case E_BAT: w = 26; top = 32; break; case E_SPIDER: w = 32; top = 26; break; case E_BRUTE: w = 40; top = 66; break; case E_SKEL: w = 44; top = 88; break; default: w = 36; top = 78; }
+        switch(e->type){ case E_BAT: w = 26; top = 32; break; case E_SPIDER: w = 32; top = 26; break; case E_WOLF: w = 44; top = 94; break; case E_SKEL: w = 44; top = 88; break; default: w = 36; top = 78; }
         int sx = (int)e->x - camx, sy = (int)e->y - camy - top;
         if(sx < -60 || sx > SCR_W + 60) continue;
         int x = sx - w / 2, h = 5;
@@ -1357,10 +1561,10 @@ __attribute__((unused)) static void thick_line(int x0, int y0, int x1, int y1, u
 static float atk_angle(int t, int el){
     float p;
     switch(t){
-    case 1: p = clampf(el / 10.0f, 0, 1); return (-75 + 120 * p) * 0.017453f;
-    case 2: p = clampf(el / 9.0f, 0, 1); return (55 - 125 * p) * 0.017453f;
-    case 3: if(el < 9){ p = clampf(el / 8.0f, 0, 1); return (-110 - 45 * p) * 0.017453f; }
-            p = clampf((el - 9) / 6.0f, 0, 1); return (-155 + 230 * p) * 0.017453f;
+    case 1: p = clampf(el / 7.0f, 0, 1); return (-75 + 120 * p) * 0.017453f;
+    case 2: p = clampf(el / 6.0f, 0, 1); return (55 - 125 * p) * 0.017453f;
+    case 3: if(el < 6){ p = clampf(el / 5.0f, 0, 1); return (-110 - 45 * p) * 0.017453f; }
+            p = clampf((el - 6) / 5.0f, 0, 1); return (-155 + 230 * p) * 0.017453f;
     case 4: return el * (600.0f / P.alen) * 0.017453f;
     default: return 75 * 0.017453f;
     }
@@ -1383,19 +1587,32 @@ static void draw_stick_fx(void){
 /* efeitos próprios da espada: cortes claros, investida e especial vermelho */
 static void draw_sword_attack_fx(void){
     int cx = (int)P.x - camx, cy = (int)P.y - camy - 36, d = P.dir ? P.dir : 1;
-    int el = P.alen - P.atk;
-    if(P.atype == 8){
-        for(int k = 0; k < 4; k++) line(cx + d * (10 + k * 5), cy - 2 + k * 3, cx + d * (76 - k * 5), cy - 2 + k * 3, k ? 0xFFB9CDE8u : 0xFFFFFFFFu);
-    } else if(P.atype == 9){
-        for(int k = 0; k < 5; k++){
-            int yy = cy - 44 + k * 7 + (el / 2);
-            line(cx - d * (12 + k * 2), yy, cx + d * (72 - k * 3), yy - 30 + k * 3, k < 2 ? 0xFFFFB0A0u : 0xFFFF3038u);
+    int el = P.alen - P.atk, t = P.atype;
+    if(t == 8){
+        for(int k = 0; k < 5; k++)
+            line(cx + d * (8 + k * 4), cy - 5 + k * 2, cx + d * (78 - k * 5), cy - 5 + k * 2, k ? 0xFFB9CDE8u : 0xFFFFFFFFu);
+    } else if(t == 9){
+        for(int k = 0; k < 6; k++){
+            int yy = cy - 48 + k * 8 + (el / 2);
+            line(cx - d * (16 + k * 2), yy, cx + d * (78 - k * 3), yy - 34 + k * 3, k < 2 ? 0xFFFFD8B0u : 0xFFFF3038u);
         }
     } else {
-        int rise = P.atype == 6 ? el * 2 : 30 - el * 2;
-        line(cx + d * 8, cy + rise - 24, cx + d * 58, cy + rise + 22, 0xFFFFFFFFu);
-        line(cx + d * 12, cy + rise - 28, cx + d * 62, cy + rise + 18, 0xFFB9CDE8u);
-        line(cx + d * 18, cy + rise - 30, cx + d * 56, cy + rise + 8, 0xFF6F86A8u);
+        float progress = clampf((float)el / (float)(P.alen ? P.alen : 1), 0.0f, 1.0f);
+        float a0, a1;
+        if(t == 6){ a0 = -1.25f; a1 = 0.70f; }
+        else if(t == 7){ a0 = 0.95f; a1 = -1.15f; }
+        else if(t == 10){ a0 = -1.75f; a1 = 0.05f; }
+        else { a0 = -2.15f; a1 = 0.85f; }
+        float angle = a0 + (a1 - a0) * progress;
+        for(int k = 0; k < 3; k++){
+            float radius = 38.0f + k * 7.0f;
+            int px = cx + d * (int)(cosf(angle) * radius);
+            int py = cy + (int)(sinf(angle) * radius);
+            int qx = cx + d * (int)(cosf(angle - 0.16f) * radius);
+            int qy = cy + (int)(sinf(angle - 0.16f) * radius);
+            line(px, py, qx, qy, k == 0 ? 0xFFFFFFFFu : (k == 1 ? 0xFFD9E8FFu : 0xFF8DA8D0u));
+        }
+        line(cx + d * 8, cy - 5, cx + d * 56, cy + (int)(sinf(angle) * 24), 0xFFEAF3FFu);
     }
 }
 
@@ -1412,6 +1629,12 @@ static void draw_player(void){
     int sx = (int)P.x - camx - SPR_W / 2, sy = (int)P.y - camy - SPR_H;
     int f;
     if(state == ST_TITLE || state == ST_ONLINE) return;
+    if(sword_pickup_t > 0){
+        f = A_LEVANTANDO + imin((sword_pickup_t / 16), N_LEVANTANDO - 1);
+        if(P.invul > 0 && state == ST_PLAY && (P.invul / 4) % 2) return;
+        blit_cloth(f, sx, sy, P.dir ? P.dir : 1, 1, 0, 0);
+        return;
+    }
     if(state == ST_CUT){ int dx, dy; cut_offset(&dx, &dy); sx += dx; sy += dy; }
     if(state == ST_CUT) f = cut_frame();
     else if(state == ST_LIE || state == ST_DEAD || state == ST_OVER) f = A_DANO + 4;
@@ -1493,7 +1716,7 @@ static void draw_hud(void){
     draw_life_hud();
     text_shadow(P.sword ? "ESPADA" : (P.stick ? "GRAVETO" : "SEM ARMAS"), 12, 58, 1, P.sword ? 0xFFE8E8F0u : (P.stick ? 0xFFC8A870u : 0xFF9A8A7Au));
     if(P.sword){
-        text_shadow(hud_sword_charge >= 100.0f ? "Y: ESPECIAL PRONTO" : "X: CORTES   LT: INVESTIDA", 12, 68, 1,
+        text_shadow(hud_sword_charge >= 100.0f ? "Y: ESPECIAL PRONTO" : "X: CORTES   LT: INVESTIDA   B: CURAR", 12, 68, 1,
                     hud_sword_charge >= 100.0f ? 0xFFFF7060u : 0xFFE8D8A0u);
     } else if(P.stick){
         int ready = P.spincd == 0;
@@ -1501,28 +1724,18 @@ static void draw_hud(void){
         rect(12, 82, 42, 5, 0xFF0A0A10u); rect(13, 83, 40, 3, 0xFF2A2630u);
         rect(13, 83, 40 * (SPIN_CD - P.spincd) / SPIN_CD, 3, ready ? 0xFFF0C040u : 0xFF8A7A50u);
     }
-    if(got_soda){
-        /* Inventario em cruz: o DOLY fica no slot inferior; o centro permanece vazio. */
-        const int ix = SCR_W - 124, iy = 5;
-        img_draw(&INVENTORY_CROSS, ix, iy, 1, 256);
-        if(P.soda > 0){
-            img_draw_fit(&DOLY_SM, ix + 51, iy + 51, 10, 21, 256);
-            char sb[2] = { (char)('0' + P.soda), 0 };
-            text_shadow(sb, ix + 64, iy + 67, 1, 0xFFFFE6A0u);
-        }
-    }
     char buf[32]; int k = P.kills, n = 0; buf[n++] = 'A'; buf[n++] = 'B'; buf[n++] = 'A'; buf[n++] = 'T'; buf[n++] = 'E'; buf[n++] = 'S'; buf[n++] = ':'; buf[n++] = ' ';
     char dg[8]; int m = 0; if(k == 0) dg[m++] = '0'; while(k > 0){ dg[m++] = '0' + k % 10; k /= 10; } while(m > 0) buf[n++] = dg[--m]; buf[n] = 0;
-    text_shadow(buf, SCR_W - text_w(buf, 1) - 12, got_soda ? 86 : 12, 1, 0xFFC8C8D0u);
+    text_shadow(buf, SCR_W - text_w(buf, 1) - 12, 12, 1, 0xFFC8C8D0u);
     /* barra do chefe */
     if(boss_started && !boss_dead) for(int i = 0; i < MAXE; i++) if(ents[i].type == E_BOSS){
         int w = 280 * ents[i].hp / 28; rect(SCR_W / 2 - 142, 28, 284, 14, 0xFF000000u); rect(SCR_W / 2 - 140, 30, 280, 10, 0xFF3A1A1Au); rect(SCR_W / 2 - 140, 30, w, 10, 0xFFC02828u);
-        text_c("GUARDIAO DA CAVERNA", 46, 1, 0xFFE0D0C0u);
+        text_c("GOLEM DA CAVERNA", 46, 1, 0xFFFFB070u);
     }
     if(hint_t > 0 && state == ST_PLAY){
-        const char *h = P.sword ? "X: CORTES   LT: INVESTIDA   Y: ESPECIAL (BARRA CHEIA)   A: PULAR"
-                         : (P.stick ? "X: COMBO X-X-X   Y: GIRO   NO AR + X: MERGULHO   A: PULAR   RB: CORRER"
-                                    : "ANALOGICO: MOVER   A: PULAR   X: ATACAR   B: AGACHAR   RB: CORRER");
+        const char *h = P.sword ? "X: CORTES   LT: INVESTIDA   Y: ESPECIAL   B: CURAR   A: PULAR"
+                         : (P.stick ? "X: COMBO X-X-X   Y: GIRO   NO AR + X: MERGULHO   B: CURAR   A: PULAR   RB: CORRER"
+                                    : "ANALOGICO: MOVER   A: PULAR   X: ATACAR   B: CURAR   BAIXO: AGACHAR   RB: CORRER");
         rect((SCR_W - text_w(h, 1)) / 2 - 8, SCR_H - 28, text_w(h, 1) + 16, 20, 0xAA000000u); text_c(h, SCR_H - 22, 1, 0xFFE8D8A0u);
     }
     if(msg_t > 0 && msg1 && msg1[0]){
@@ -1710,9 +1923,10 @@ static void game_draw_scene(uint32_t *fb){
         text_cx(door_hint, (int)CAVE_RETURN_X - camx, (int)P.y - camy - 96, 1, 0xFFFFD080u);
     }
     for(int i = 0; i < MAXI; i++) if(items[i].kind){
-        int sx = (int)items[i].x - camx, sy = (int)items[i].y - camy + (int)(sinf(frame_cnt * 0.1f + i) * 3);
+        int sx = (int)items[i].x - camx, sy = (int)items[i].y - camy + (items[i].kind == 2 ? 0 : (int)(sinf(frame_cnt * 0.1f + i) * 3));
         if(items[i].kind == 3) continue;                 /* a chama e desenhada depois da iluminacao */
         if(items[i].kind == 1) draw_heart(sx - 10, sy - 14, 3, 0xFFFF4060u);
+        else if(items[i].kind == 2) img_draw(&SWORD_STONE, sx, sy + 6, 1, 256);
         else { rect(sx - 2, sy - 28, 4, 24, 0xFFD0D8E8u); rect(sx - 8, sy - 6, 16, 4, 0xFF9A7A32u); rect(sx - 2, sy - 2, 4, 8, 0xFF6A4A22u); rect(sx - 1, sy - 28, 1, 22, 0xFFFFFFFFu); }
     }
     draw_isabele();
@@ -1742,6 +1956,12 @@ static void game_draw_scene(uint32_t *fb){
         int am = 215 + (int)(sinf(frame_cnt * 0.12f) * 40);
         if(state == ST_ABS){ float k = st_t / 45.0f; am = (int)(am * (1.0f - k * k * 0.85f)); if(am < 0) am = 0; }
         img_draw(&ALMA_IMG, sx, sy, 1, am);
+    }
+    if(state == ST_PLAY && !P.sword && sword_pickup_t == 0){
+        for(int i = 0; i < MAXI; i++) if(items[i].kind == 2 && fabsf(P.x - items[i].x) < 70 && fabsf(P.y - items[i].y) < 76){
+            text_c("APERTE A PARA RETIRAR A ESPADA", 170, 1, 0xFFFFD080u);
+            break;
+        }
     }
     draw_enemy_bars();
     camx = ocx; camy = ocy;
@@ -1790,36 +2010,74 @@ void game_debug(float x, int sword, int boss_dead_flag){
 }
 #endif
 
-/* ---------- menu de pausa: arte 122707 sobre o jogo escurecido ---------- */
+/* ---------- menu de pausa e inventario ---------- */
 static void draw_pause(void){
-    float ft = (float)frame_cnt;
-    shade(150);
-    int ox = (SCR_W - PAUSE_W) / 2, oy = (SCR_H - PAUSE_H) / 2 - 2;
-    int k = 224 + (int)(40 * sinf(ft * 0.06f));   /* so o botao escolhido pulsa */
-    for(int y = 0; y < PAUSE_H; y++){
-        const unsigned int *row = PAUSE_U + y * PAUSE_W;
-        if(y >= PAUSE_R0[pause_sel] && y < PAUSE_R1[pause_sel]){
-            static const unsigned int *SS[3] = { PAUSE_S0, PAUSE_S1, PAUSE_S2 };
-            row = SS[pause_sel] + (y - PAUSE_R0[pause_sel]) * PAUSE_W;
-        }
-        int sy = oy + y; if(sy < 0 || sy >= SCR_H) continue;
-        int sel_row = y >= PAUSE_R0[pause_sel] && y < PAUSE_R1[pause_sel];
-        for(int x = 0; x < PAUSE_W; x++){
-            u32 p = row[x]; int a = (int)(p >> 24); if(!a) continue;
-            int r = (int)((p >> 16) & 255), g = (int)((p >> 8) & 255), b = (int)(p & 255);
-            if(sel_row){ r = imin(255, r * k >> 8); g = imin(255, g * k >> 8); b = imin(255, b * k >> 8); }
-            int sx = ox + x; if(sx < 0 || sx >= SCR_W) continue;
-            u32 d = FB[sy * SCR_W + sx];
-            int R = (((int)((d >> 16) & 255)) * (255 - a) + r * a) / 255, G = (((int)((d >> 8) & 255)) * (255 - a) + g * a) / 255, B = (((int)(d & 255)) * (255 - a) + b * a) / 255;
-            FB[sy * SCR_W + sx] = 0xFF000000u | (R << 16) | (G << 8) | B;
+    shade(170);
+    int x=166,y=56,w=308,h=248;
+    rect(x,y,w,h,0xFF09080Cu); rect(x+3,y+3,w-6,h-6,0xFF29212Au);
+    rect(x+8,y+8,w-16,h-16,0xFF100E13u);
+    text_c("PAUSA",72,3,0xFFE8D8C0u);
+    const char *opts[4]={"CONTINUAR","INVENTARIO","CONFIGURACOES","SAIR PARA O MENU"};
+    for(int i=0;i<4;i++){
+        int yy=112+i*42;
+        rect(x+30,yy-7,w-60,30,i==pause_sel?0xFF49313Au:0xFF1B171Du);
+        if(i==pause_sel){ rect(x+30,yy-7,3,30,0xFFE0A050u); rect(x+w-33,yy-7,3,30,0xFFE0A050u); }
+        text_c(opts[i],yy,1,i==pause_sel?0xFFFFD080u:0xFFC0B8B0u);
+    }
+    if(pause_msg_t>0) text_c("CONFIGURACOES EM BREVE",286,1,0xFFE0A060u);
+    text_c("D-PAD: ESCOLHER    A: CONFIRMAR    B: VOLTAR",SCR_H-22,1,0xFF8A8478u);
+}
+static int inventory_items(int *out){
+    int n=0; if(P.soda>0) out[n++]=1; if(P.stick) out[n++]=2; if(P.sword) out[n++]=3; if(P.dash) out[n++]=4; return n;
+}
+static void draw_inventory_icon(int kind,int cx,int cy){
+    if(kind==1){ /* garrafa DOLY */
+        rect(cx-7,cy-16,14,5,0xFF8A5A36u); rect(cx-5,cy-11,10,5,0xFFB0A0A0u);
+        rect(cx-10,cy-6,20,22,0xFFB8C0C8u); rect(cx-8,cy-4,16,17,0xFF9E1824u);
+        rect(cx-7,cy+1,14,9,0xFFD52A32u); rect(cx-5,cy-3,3,8,0xFFFFD8D0u);
+    }else if(kind==2){ /* graveto */
+        line(cx-12,cy+13,cx+10,cy-12,0xFF8A572Eu); line(cx-10,cy+14,cx+12,cy-11,0xFFD0A060u);
+        line(cx+5,cy-8,cx+13,cy-15,0xFF9A6838u); line(cx-8,cy+7,cx-14,cy+8,0xFF9A6838u);
+    }else if(kind==3){ /* espada */
+        line(cx-12,cy+12,cx+10,cy-13,0xFFE0E4E8u); line(cx-8,cy+14,cx-2,cy+8,0xFF9A743Cu);
+        line(cx-14,cy+7,cx-4,cy+17,0xFFD0A050u); line(cx+7,cy-15,cx+13,cy-9,0xFFFFFFFFu);
+    }else if(kind==4){ /* cristal da habilidade dash */
+        line(cx,cy-16,cx+10,cy,0xFFD8C8FFu); line(cx+10,cy,cx,cy+16,0xFF8A62D0u);
+        line(cx,cy+16,cx-10,cy,0xFF6B48B0u); line(cx-10,cy,cx,cy-16,0xFFE0D8FFu);
+        line(cx,cy-12,cx,cy+12,0xFFE8E0FFu);
+    }
+}
+static void draw_inventory(void){
+    int kinds[4],n=inventory_items(kinds);
+    for(int y=0;y<SCR_H;y++) for(int x=0;x<SCR_W;x++) FB[y*SCR_W+x]=INV_BG[y*SCR_W+x];
+    static const int ix[5]={108,170,232,294,356};
+    static const int iy[4]={117,169,222,274};
+    if(n>0){
+        for(int i=0;i<n;i++){
+            int col=i%5,row=i/5;
+            if(i==inventory_sel){ rect(ix[col]-27,iy[row]-25,54,50,0xFF8D704Au); rect(ix[col]-25,iy[row]-23,50,46,0xFF211A22u); }
+            draw_inventory_icon(kinds[i],ix[col],iy[row]);
+            if(kinds[i]==1){ char q[8]; int v=P.soda; q[0]='x'; q[1]=(char)('0'+(v>9?9:v)); q[2]=0; text(q,ix[col]+12,iy[row]+12,1,0xFFFFE8B0u); }
         }
     }
-    if(pause_msg_t > 0) text_cx("EM BREVE", SCR_W / 2 + PAUSE_W / 2 + 40, oy + (PAUSE_R0[1] + PAUSE_R1[1]) / 2 - 4, 1, 0xFFC8B088u);   /* ao lado do botao */
-    text_cx("D-PAD: ESCOLHER   A: CONFIRMAR   START: CONTINUAR", SCR_W / 2, SCR_H - 18, 1, 0xFF8A8478u);
+    text_cx("ITENS ENCONTRADOS",420,77,1,0xFFE4CDA8u);
+    if(n<=0){ text_cx("INVENTARIO VAZIO",490,166,1,0xFFB0A0A0u); text_cx("ENCONTRE ITENS NA CAVERNA",490,184,1,0xFF8C8288u); return; }
+    int kind=kinds[inventory_sel];
+    const char *name=kind==1?"DOLY":kind==2?"GRAVETO":kind==3?"ESPADA":"CRISTAL DO DASH";
+    text_cx(name,490,102,2,0xFFFFD8A0u);
+    draw_inventory_icon(kind,490,166);
+    if(kind==1){
+        char q[32]; int v=P.soda; const char *desc="RESTAURA 2 CORACOES";
+        text_cx(desc,490,222,1,0xFFE0D0C0u); q[0]='Q';q[1]='T';q[2]='D';q[3]=':';q[4]=' ';q[5]=(char)('0'+(v>9?9:v));q[6]=0;
+        text_cx(q,490,242,1,0xFFB8A898u);
+        text_cx(P.hp>=P.maxhp?"VIDA JA ESTA CHEIA":"A: USAR ITEM",490,266,1,0xFFE8C878u);
+    }else if(kind==2){ text_cx("ARMA DE COMBATE",490,230,1,0xFFE0D0C0u); text_cx("EQUIPADA",490,252,1,0xFFB8A898u); }
+    else if(kind==3){ text_cx("ARMA DE MAIOR ALCANCE",490,230,1,0xFFE0D0C0u); text_cx("EQUIPADA",490,252,1,0xFFB8A898u); }
+    else { text_cx("HABILIDADE DE MOVIMENTO",490,230,1,0xFFE0D0C0u); text_cx("RB: EXECUTAR DASH",490,252,1,0xFFB8A898u); }
 }
 void game_draw(uint32_t *fb){
     int m = msg_t; if(paused) msg_t = 0;   /* a faixa de aviso do jogo some enquanto pausado */
     game_draw_scene(fb);
     msg_t = m;
-    if(paused) draw_pause();
+    if(paused){ if(inventory_open) draw_inventory(); else draw_pause(); }
 }

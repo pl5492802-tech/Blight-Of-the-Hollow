@@ -1,5 +1,6 @@
 /* Decodifica a musica de fundo (IMA ADPCM) e converte 32 kHz -> 48 kHz com interpolacao linear (razao 2/3 exata). */
 #include "music.h"
+#include <math.h>
 
 #define BLK 2048                       /* amostras por bloco e por canal */
 #define BSZ (2 * (4 + BLK / 2))        /* bytes por bloco: 2 cabecalhos de 4 bytes + 2 x 1024 de nibbles */
@@ -11,6 +12,14 @@ static short cur[2][BLK + 1];          /* bloco atual decodificado; a ultima pos
 static unsigned blk;                   /* bloco atual */
 static unsigned pos;                   /* posicao dentro do bloco, em terços de amostra (0 .. BLK*3-1) */
 static float gain = 0.7f / 32768.0f;
+static volatile int pending_sfx;
+static int sfx_kind, sfx_left, sfx_total;
+static unsigned sfx_noise = 0x13579BDFu;
+void music_sfx_play(int kind){
+    if(kind < 1) kind = 1;
+    if(kind > 3) kind = 3;
+    pending_sfx = kind;
+}
 
 static int rd_pred(unsigned b, int ch){
     const unsigned char *h = (const unsigned char *)MUSIC_DATA + (unsigned long)b * BSZ + ch * 4;
@@ -44,6 +53,10 @@ void music_set_volume(float v){ if(v < 0) v = 0; if(v > 1) v = 1; gain = v / 327
 
 void music_fill(float *frame){
     volatile float *out = frame;
+    if(pending_sfx){
+        sfx_kind = pending_sfx; pending_sfx = 0;
+        sfx_total = sfx_left = sfx_kind == 3 ? 10560 : (sfx_kind == 2 ? 7200 : 6000);
+    }
     for(int i = 0; i < MUSIC_FRAME_SAMPLES; i++){
         unsigned idx = pos / 3, fr = pos % 3;
         for(int ch = 0; ch < 2; ch++){
@@ -51,6 +64,19 @@ void music_fill(float *frame){
             float s = (float)(a * (3 - (int)fr) + b * (int)fr) * (1.0f / 3.0f) * gain;
             out[ch * MUSIC_FRAME_SAMPLES + i] = s;                 /* frente esquerda = 0, frente direita = 1 */
         }
+        float fx = 0.0f;
+        if(sfx_left > 0){
+            float t = 1.0f - (float)sfx_left / (float)sfx_total;
+            float env = (float)sfx_left / (float)sfx_total;
+            float freq = sfx_kind == 3 ? 145.0f + 900.0f * (1.0f - t) : (sfx_kind == 2 ? 230.0f + 500.0f * (1.0f - t) : 620.0f - 360.0f * t);
+            sfx_noise = sfx_noise * 1664525u + 1013904223u;
+            float noise = ((int)(sfx_noise >> 16) - 32768) / 32768.0f;
+            float tone = sinf((float)(sfx_total - sfx_left) * 6.2831853f * freq / 48000.0f);
+            fx = (tone * 0.10f + noise * (sfx_kind == 3 ? 0.10f : 0.055f)) * env;
+            sfx_left--;
+        }
+        out[i] += fx;
+        out[MUSIC_FRAME_SAMPLES + i] += fx * 0.92f;
         for(int ch = 2; ch < MUSIC_CHANNELS; ch++) out[ch * MUSIC_FRAME_SAMPLES + i] = 0.0f;
         pos += 2;                                                   /* 32000 / 48000 = 2/3 de amostra por saida */
         if(pos >= BLK * 3){ pos -= BLK * 3; blk = blk + 1 < MUSIC_BLOCKS ? blk + 1 : 0; decode_block(blk); }

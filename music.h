@@ -8,5 +8,6 @@ extern const unsigned int MUSIC_BLOCKS;
 extern const char MUSIC_DATA[];
 void music_init(void);
 void music_fill(float *frame);            /* preenche um quadro: canal apos canal (frente esq., frente dir., silencio nos outros) */
-void music_set_volume(float v);           /* 0..1 (padrao 0.7) */
+void music_set_volume(float v);
+void music_sfx_play(int kind);           /* 1 corte, 2 impacto, 3 especial */           /* 0..1 (padrao 0.7) */
 #endif
